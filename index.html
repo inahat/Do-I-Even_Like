@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Do I Even Like...</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+    <style>
+        .star-prediction .fa-star, .star-song .fa-star { cursor: pointer; transition: transform 0.1s; }
+        .star-prediction .fa-star:hover, .star-song .fa-star:hover { transform: scale(1.2); }
+        .star-prediction .active { color: #fbbf24; }
+        .star-actual .active { color: #10b981; }
+        .album-card { background: #18181b; border: 1px solid #27272a; transition: all 0.3s ease; }
+        .song-row:nth-child(even) { background: #202023; }
+        .commentary-text { transition: all 0.5s ease; min-height: 1.5rem; }
+    </style>
+</head>
+<body class="bg-black text-zinc-100 min-h-screen pb-20">
+
+    <div class="max-w-5xl mx-auto p-6">
+        <header class="text-center py-10">
+            <h1 class="text-5xl font-black italic tracking-tighter mb-2">DO I EVEN LIKE...</h1>
+            <p class="text-zinc-500 uppercase tracking-widest text-sm mb-8">The Ultimate Discography Litmus Test</p>
+            
+            <div class="flex max-w-md mx-auto shadow-2xl">
+                <input type="text" id="bandInput" placeholder="Enter Band Name..." 
+                    class="w-full p-4 bg-zinc-800 border-none rounded-l-lg focus:ring-2 focus:ring-red-600 outline-none text-xl">
+                <button onclick="searchBand()" 
+                    class="bg-red-600 hover:bg-red-700 px-6 rounded-r-lg font-bold transition-all">SEARCH</button>
+            </div>
+        </header>
+
+        <div id="verdictBox" class="hidden mb-10 p-8 rounded-2xl bg-gradient-to-br from-zinc-800 to-zinc-900 border border-zinc-700 text-center">
+            <h2 id="verdictArtist" class="text-3xl font-bold mb-2 uppercase tracking-tighter">Artist Name</h2>
+            <div class="flex justify-center gap-12 text-center">
+                <div>
+                    <p class="text-[10px] text-zinc-400 uppercase mb-1">Total Prediction</p>
+                    <div id="totalPredictStars" class="text-2xl text-amber-400">☆☆☆☆☆</div>
+                </div>
+                <div>
+                    <p class="text-[10px] text-zinc-400 uppercase mb-1">Real Truth</p>
+                    <div id="totalActualStars" class="text-2xl text-emerald-400">☆☆☆☆☆</div>
+                </div>
+            </div>
+            <p id="verdictText" class="mt-4 italic text-zinc-300 font-medium">Start rating albums to see the truth.</p>
+        </div>
+
+        <div id="results" class="grid grid-cols-1 gap-6"></div>
+    </div>
+
+    <script>
+        const API_KEY = '47f190cff217230cb2ba1c73f222beea';
+        let store = JSON.parse(localStorage.getItem('bandRatings')) || {};
+
+        async function searchBand() {
+            const band = document.getElementById('bandInput').value.trim();
+            if (!band) return;
+            const res = await fetch(`https://ws.audioscrobbler.com/2.0/?method=artist.gettopalbums&artist=${encodeURIComponent(band)}&api_key=${API_KEY}&format=json`);
+            const data = await res.json();
+            if (data.topalbums) {
+                renderAlbums(data.topalbums.album, band);
+                document.getElementById('verdictBox').classList.remove('hidden');
+                document.getElementById('verdictArtist').innerText = band;
+                updateOverallVerdict();
+            }
+        }
+
+        function getCommentary(score) {
+            if (score === 0) return "Waiting for your first song rating...";
+            if (score < 1.5) return "💀 This is painful. Why are you listening to this?";
+            if (score < 2.5) return "😬 Yikes. You're mostly skipping through this, aren't you?";
+            if (score < 3.5) return "😐 It's... fine. Aggressively average music.";
+            if (score < 4.5) return "🔥 Actually pretty solid. Some real gems here.";
+            return "👑 Masterpiece. You'd defend this album in a street fight.";
+        }
+
+        function renderAlbums(albums, band) {
+            const container = document.getElementById('results');
+            container.innerHTML = '';
+            const filtered = albums.filter(a => a.name !== "(null)" && a.image[2]['#text']).slice(0, 15);
+
+            filtered.forEach(album => {
+                const albumId = btoa(album.name).replace(/=/g, '');
+                const albumData = store[albumId] || { predict: 0, songs: {} };
+                const avg = calculateAverage(albumData.songs);
+
+                const card = document.createElement('div');
+                card.className = 'album-card p-6 rounded-xl';
+                card.innerHTML = `
+                    <div class="flex flex-col md:flex-row gap-6">
+                        <img src="${album.image[3]['#text']}" class="w-full md:w-40 h-40 object-cover rounded-lg shadow-lg">
+                        <div class="flex-1">
+                            <h3 class="text-2xl font-bold">${album.name}</h3>
+                            <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
+                                <div>
+                                    <p class="text-[10px] text-zinc-500 uppercase font-bold">Your Prediction</p>
+                                    <div class="star-prediction flex gap-1 text-xl" data-album="${albumId}">
+                                        ${[1,2,3,4,5].map(i => `<i class="fa-star ${i <= albumData.predict ? 'fa-solid active' : 'fa-regular'}" onclick="setPrediction('${albumId}', ${i})"></i>`).join('')}
+                                    </div>
+                                </div>
+                                <div>
+                                    <p class="text-[10px] text-zinc-500 uppercase font-bold">Actual Score</p>
+                                    <div id="stars-${albumId}" class="star-actual flex gap-1 text-emerald-500 text-xl">
+                                        ${'★'.repeat(Math.round(avg))}${'☆'.repeat(5-Math.round(avg))}
+                                    </div>
+                                    <p id="comment-${albumId}" class="commentary-text text-xs italic mt-1 text-zinc-400 font-medium">
+                                        ${getCommentary(avg)}
+                                    </p>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="flex items-center">
+                            <button onclick="toggleTracks('${album.name}', '${band}', '${albumId}')" class="bg-zinc-800 border border-zinc-700 hover:bg-zinc-700 px-6 py-2 rounded-full text-xs font-black transition-all">RATE TRACKS</button>
+                        </div>
+                    </div>
+                    <div id="tracks-${albumId}" class="hidden mt-6 border-t border-zinc-800 pt-4"></div>
+                `;
+                container.appendChild(card);
+            });
+        }
+
+        async function toggleTracks(albumName, band, albumId) {
+            const trackDiv = document.getElementById(`tracks-${albumId}`);
+            if (!trackDiv.classList.contains('hidden')) { trackDiv.classList.add('hidden'); return; }
+
+            trackDiv.classList.remove('hidden');
+            trackDiv.innerHTML = `<p class="text-center p-4 text-zinc-500">Fetching Tracklist...</p>`;
+            
+            const res = await fetch(`https://ws.audioscrobbler.com/2.0/?method=album.getinfo&api_key=${API_KEY}&artist=${encodeURIComponent(band)}&album=${encodeURIComponent(albumName)}&format=json`);
+            const data = await res.json();
+
+            if (data.album && data.album.tracks) {
+                const tracks = Array.isArray(data.album.tracks.track) ? data.album.tracks.track : [data.album.tracks.track];
+                const savedSongs = store[albumId]?.songs || {};
+                
+                trackDiv.innerHTML = `<div class="grid grid-cols-1 md:grid-cols-2 gap-x-8">
+                    ${tracks.map((t, idx) => `
+                        <div class="song-row flex justify-between items-center p-2 rounded">
+                            <span class="text-sm truncate mr-4 text-zinc-400">${idx+1}. <span class="text-zinc-100">${t.name}</span></span>
+                            <div class="star-song flex gap-1 text-xs" data-album="${albumId}" data-song="${btoa(t.name)}">
+                                ${[1,2,3,4,5].map(i => `<i class="fa-star ${i <= (savedSongs[btoa(t.name)] || 0) ? 'fa-solid active text-emerald-500' : 'fa-regular text-zinc-600'}" onclick="setSongRating('${albumId}', '${btoa(t.name)}', ${i})"></i>`).join('')}
+                            </div>
+                        </div>
+                    `).join('')}
+                </div>`;
+            }
+        }
+
+        function setSongRating(albumId, songId, rating) {
+            if (!store[albumId]) store[albumId] = { predict: 0, songs: {} };
+            store[albumId].songs[songId] = rating;
+            save();
+            
+            // Update the small song stars
+            const row = document.querySelector(`[data-song="${songId}"]`);
+            row.querySelectorAll('.fa-star').forEach((s, i) => {
+                s.className = (i < rating) ? 'fa-star fa-solid active text-emerald-500' : 'fa-star fa-regular text-zinc-600';
+            });
+
+            // Update Album Stats & Commentary
+            const avg = calculateAverage(store[albumId].songs);
+            document.getElementById(`stars-${albumId}`).innerHTML = '★'.repeat(Math.round(avg)) + '☆'.repeat(5-Math.round(avg));
+            
+            const commentEl = document.getElementById(`comment-${albumId}`);
+            commentEl.innerText = getCommentary(avg);
+            commentEl.classList.add('text-emerald-400');
+            setTimeout(() => commentEl.classList.remove('text-emerald-400'), 500);
+
+            updateOverallVerdict();
+        }
+
+        function calculateAverage(songsObj) {
+            const ratings = Object.values(songsObj);
+            return ratings.length === 0 ? 0 : ratings.reduce((a,b) => a+b, 0) / ratings.length;
+        }
+
+        function setPrediction(albumId, rating) {
+            if (!store[albumId]) store[albumId] = { predict: 0, songs: {} };
+            store[albumId].predict = rating;
+            save();
+            const parent = document.querySelector(`[data-album="${albumId}"]`);
+            parent.querySelectorAll('.fa-star').forEach((s, i) => {
+                s.className = (i < rating) ? 'fa-star fa-solid active' : 'fa-star fa-regular';
+            });
+            updateOverallVerdict();
+        }
+
+        function updateOverallVerdict() {
+            const albums = Object.values(store);
+            if (albums.length === 0) return;
+
+            const totalPredict = albums.reduce((a, b) => a + (b.predict || 0), 0) / albums.length;
+            
+            let songSum = 0, songCount = 0;
+            albums.forEach(al => {
+                Object.values(al.songs).forEach(r => { songSum += r; songCount++; });
+            });
+            const totalActual = songCount > 0 ? songSum / songCount : 0;
+
+            document.getElementById('totalPredictStars').innerText = '★'.repeat(Math.round(totalPredict)) + '☆'.repeat(5-Math.round(totalPredict));
+            document.getElementById('totalActualStars').innerText = '★'.repeat(Math.round(totalActual)) + '☆'.repeat(5-Math.round(totalActual));
+
+            const diff = totalActual - totalPredict;
+            let msg = songCount === 0 ? "Rate some songs to find out the truth." :
+                      diff > 0.6 ? "Verdict: You like them way more than you thought! A true fan." :
+                      diff < -0.6 ? "Verdict: You're in love with the IDEA of them. The music is actually letting you down." :
+                      "Verdict: You know your taste perfectly. No surprises here.";
+
+            document.getElementById('verdictText').innerText = msg;
+        }
+
+        function save() { localStorage.setItem('bandRatings', JSON.stringify(store)); }
+    </script>
+</body>
+</html>
