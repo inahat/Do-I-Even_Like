@@ -13,7 +13,10 @@
         .star-actual .active { color: #10b981; }
         .album-card { background: #18181b; border: 1px solid #27272a; transition: all 0.3s ease; }
         .song-row:nth-child(even) { background: #202023; }
-        .commentary-text { transition: all 0.5s ease; min-height: 1.5rem; }
+        .play-btn { transition: all 0.2s; }
+        .play-btn:hover { color: #ef4444; transform: scale(1.1); }
+        .playing { color: #ef4444 !important; animation: pulse 1.5s infinite; }
+        @keyframes pulse { 0% { opacity: 1; } 50% { opacity: 0.5; } 100% { opacity: 1; } }
     </style>
 </head>
 <body class="bg-black text-zinc-100 min-h-screen pb-20">
@@ -52,6 +55,8 @@
     <script>
         const API_KEY = '47f190cff217230cb2ba1c73f222beea';
         let store = JSON.parse(localStorage.getItem('bandRatings')) || {};
+        let currentAudio = null;
+        let currentPlayingBtn = null;
 
         async function searchBand() {
             const band = document.getElementById('bandInput').value.trim();
@@ -64,15 +69,6 @@
                 document.getElementById('verdictArtist').innerText = band;
                 updateOverallVerdict();
             }
-        }
-
-        function getCommentary(score) {
-            if (score === 0) return "Waiting for your first song rating...";
-            if (score < 1.5) return "💀 This is painful. Why are you listening to this?";
-            if (score < 2.5) return "😬 Yikes. You're mostly skipping through this, aren't you?";
-            if (score < 3.5) return "😐 It's... fine. Aggressively average music.";
-            if (score < 4.5) return "🔥 Actually pretty solid. Some real gems here.";
-            return "👑 Masterpiece. You'd defend this album in a street fight.";
         }
 
         function renderAlbums(albums, band) {
@@ -104,14 +100,14 @@
                                     <div id="stars-${albumId}" class="star-actual flex gap-1 text-emerald-500 text-xl">
                                         ${'★'.repeat(Math.round(avg))}${'☆'.repeat(5-Math.round(avg))}
                                     </div>
-                                    <p id="comment-${albumId}" class="commentary-text text-xs italic mt-1 text-zinc-400 font-medium">
+                                    <p id="comment-${albumId}" class="text-xs italic mt-1 text-zinc-400 font-medium">
                                         ${getCommentary(avg)}
                                     </p>
                                 </div>
                             </div>
                         </div>
                         <div class="flex items-center">
-                            <button onclick="toggleTracks('${album.name}', '${band}', '${albumId}')" class="bg-zinc-800 border border-zinc-700 hover:bg-zinc-700 px-6 py-2 rounded-full text-xs font-black transition-all">RATE TRACKS</button>
+                            <button onclick="toggleTracks('${album.name.replace(/'/g, "\\'")}', '${band.replace(/'/g, "\\'")}', '${albumId}')" class="bg-zinc-800 border border-zinc-700 hover:bg-zinc-700 px-6 py-2 rounded-full text-xs font-black transition-all">RATE TRACKS</button>
                         </div>
                     </div>
                     <div id="tracks-${albumId}" class="hidden mt-6 border-t border-zinc-800 pt-4"></div>
@@ -125,49 +121,110 @@
             if (!trackDiv.classList.contains('hidden')) { trackDiv.classList.add('hidden'); return; }
 
             trackDiv.classList.remove('hidden');
-            trackDiv.innerHTML = `<p class="text-center p-4 text-zinc-500">Fetching Tracklist...</p>`;
+            trackDiv.innerHTML = `<p class="text-center p-4 text-zinc-500">Syncing with iTunes for previews...</p>`;
             
+            // 1. Get official tracklist from Last.fm
             const res = await fetch(`https://ws.audioscrobbler.com/2.0/?method=album.getinfo&api_key=${API_KEY}&artist=${encodeURIComponent(band)}&album=${encodeURIComponent(albumName)}&format=json`);
             const data = await res.json();
+            
+            // 2. Search iTunes for audio previews (Using JSONP to bypass CORS)
+            const itunesRes = await fetchJsonp(`https://itunes.apple.com/search?term=${encodeURIComponent(band + ' ' + albumName)}&entity=song&limit=50`);
+            const itunesTracks = itunesRes.results || [];
 
             if (data.album && data.album.tracks) {
                 const tracks = Array.isArray(data.album.tracks.track) ? data.album.tracks.track : [data.album.tracks.track];
                 const savedSongs = store[albumId]?.songs || {};
                 
                 trackDiv.innerHTML = `<div class="grid grid-cols-1 md:grid-cols-2 gap-x-8">
-                    ${tracks.map((t, idx) => `
+                    ${tracks.map((t, idx) => {
+                        // Find a preview URL by matching track name
+                        const preview = itunesTracks.find(it => it.trackName.toLowerCase().includes(t.name.toLowerCase()));
+                        const previewUrl = preview ? preview.previewUrl : null;
+
+                        return `
                         <div class="song-row flex justify-between items-center p-2 rounded">
-                            <span class="text-sm truncate mr-4 text-zinc-400">${idx+1}. <span class="text-zinc-100">${t.name}</span></span>
+                            <div class="flex items-center truncate mr-2">
+                                ${previewUrl ? `<i class="fa-solid fa-play-circle mr-3 cursor-pointer play-btn text-zinc-500" onclick="playPreview('${previewUrl}', this)"></i>` : `<i class="fa-solid fa-music mr-3 text-zinc-800"></i>`}
+                                <span class="text-sm truncate text-zinc-400">${idx+1}. <span class="text-zinc-100">${t.name}</span></span>
+                            </div>
                             <div class="star-song flex gap-1 text-xs" data-album="${albumId}" data-song="${btoa(t.name)}">
                                 ${[1,2,3,4,5].map(i => `<i class="fa-star ${i <= (savedSongs[btoa(t.name)] || 0) ? 'fa-solid active text-emerald-500' : 'fa-regular text-zinc-600'}" onclick="setSongRating('${albumId}', '${btoa(t.name)}', ${i})"></i>`).join('')}
                             </div>
                         </div>
-                    `).join('')}
+                    `}).join('')}
                 </div>`;
             }
         }
 
+        // Helper for iTunes JSONP (The only way to get audio previews on a static site)
+        function fetchJsonp(url) {
+            return new Promise((resolve) => {
+                const callbackName = 'jsonp_' + Math.round(100000 * Math.random());
+                window[callbackName] = (data) => {
+                    delete window[callbackName];
+                    document.body.removeChild(script);
+                    resolve(data);
+                };
+                const script = document.createElement('script');
+                script.src = `${url}${url.indexOf('?') >= 0 ? '&' : '?'}callback=${callbackName}`;
+                document.body.appendChild(script);
+            });
+        }
+
+        function playPreview(url, btn) {
+            if (currentAudio && currentAudio.src === url) {
+                if (currentAudio.paused) {
+                    currentAudio.play();
+                    btn.classList.replace('fa-play-circle', 'fa-stop-circle');
+                    btn.classList.add('playing');
+                } else {
+                    currentAudio.pause();
+                    btn.classList.replace('fa-stop-circle', 'fa-play-circle');
+                    btn.classList.remove('playing');
+                }
+                return;
+            }
+
+            if (currentAudio) {
+                currentAudio.pause();
+                if (currentPlayingBtn) {
+                    currentPlayingBtn.classList.replace('fa-stop-circle', 'fa-play-circle');
+                    currentPlayingBtn.classList.remove('playing');
+                }
+            }
+
+            currentAudio = new Audio(url);
+            currentPlayingBtn = btn;
+            currentAudio.play();
+            btn.classList.replace('fa-play-circle', 'fa-stop-circle');
+            btn.classList.add('playing');
+
+            currentAudio.onended = () => {
+                btn.classList.replace('fa-stop-circle', 'fa-play-circle');
+                btn.classList.remove('playing');
+            };
+        }
+
+        // --- Same rating logic as before ---
         function setSongRating(albumId, songId, rating) {
             if (!store[albumId]) store[albumId] = { predict: 0, songs: {} };
             store[albumId].songs[songId] = rating;
             save();
-            
-            // Update the small song stars
             const row = document.querySelector(`[data-song="${songId}"]`);
-            row.querySelectorAll('.fa-star').forEach((s, i) => {
-                s.className = (i < rating) ? 'fa-star fa-solid active text-emerald-500' : 'fa-star fa-regular text-zinc-600';
-            });
-
-            // Update Album Stats & Commentary
+            row.querySelectorAll('.fa-star').forEach((s, i) => { s.className = (i < rating) ? 'fa-star fa-solid active text-emerald-500' : 'fa-star fa-regular text-zinc-600'; });
             const avg = calculateAverage(store[albumId].songs);
             document.getElementById(`stars-${albumId}`).innerHTML = '★'.repeat(Math.round(avg)) + '☆'.repeat(5-Math.round(avg));
-            
-            const commentEl = document.getElementById(`comment-${albumId}`);
-            commentEl.innerText = getCommentary(avg);
-            commentEl.classList.add('text-emerald-400');
-            setTimeout(() => commentEl.classList.remove('text-emerald-400'), 500);
-
+            document.getElementById(`comment-${albumId}`).innerText = getCommentary(avg);
             updateOverallVerdict();
+        }
+
+        function getCommentary(score) {
+            if (score === 0) return "Waiting for your first song rating...";
+            if (score < 1.5) return "💀 This is painful. Why are you listening to this?";
+            if (score < 2.5) return "😬 Yikes. You're mostly skipping through this, aren't you?";
+            if (score < 3.5) return "😐 It's... fine. Aggressively average music.";
+            if (score < 4.5) return "🔥 Actually pretty solid. Some real gems here.";
+            return "👑 Masterpiece. You'd defend this album in a street fight.";
         }
 
         function calculateAverage(songsObj) {
@@ -180,34 +237,21 @@
             store[albumId].predict = rating;
             save();
             const parent = document.querySelector(`[data-album="${albumId}"]`);
-            parent.querySelectorAll('.fa-star').forEach((s, i) => {
-                s.className = (i < rating) ? 'fa-star fa-solid active' : 'fa-star fa-regular';
-            });
+            parent.querySelectorAll('.fa-star').forEach((s, i) => { s.className = (i < rating) ? 'fa-star fa-solid active' : 'fa-star fa-regular'; });
             updateOverallVerdict();
         }
 
         function updateOverallVerdict() {
             const albums = Object.values(store);
             if (albums.length === 0) return;
-
             const totalPredict = albums.reduce((a, b) => a + (b.predict || 0), 0) / albums.length;
-            
             let songSum = 0, songCount = 0;
-            albums.forEach(al => {
-                Object.values(al.songs).forEach(r => { songSum += r; songCount++; });
-            });
+            albums.forEach(al => { Object.values(al.songs).forEach(r => { songSum += r; songCount++; }); });
             const totalActual = songCount > 0 ? songSum / songCount : 0;
-
             document.getElementById('totalPredictStars').innerText = '★'.repeat(Math.round(totalPredict)) + '☆'.repeat(5-Math.round(totalPredict));
             document.getElementById('totalActualStars').innerText = '★'.repeat(Math.round(totalActual)) + '☆'.repeat(5-Math.round(totalActual));
-
             const diff = totalActual - totalPredict;
-            let msg = songCount === 0 ? "Rate some songs to find out the truth." :
-                      diff > 0.6 ? "Verdict: You like them way more than you thought! A true fan." :
-                      diff < -0.6 ? "Verdict: You're in love with the IDEA of them. The music is actually letting you down." :
-                      "Verdict: You know your taste perfectly. No surprises here.";
-
-            document.getElementById('verdictText').innerText = msg;
+            document.getElementById('verdictText').innerText = songCount === 0 ? "Rate some songs to find out the truth." : diff > 0.6 ? "Verdict: You like them way more than you thought! A true fan." : diff < -0.6 ? "Verdict: You're in love with the IDEA of them. The music is letting you down." : "Verdict: You know your taste perfectly. No surprises here.";
         }
 
         function save() { localStorage.setItem('bandRatings', JSON.stringify(store)); }
